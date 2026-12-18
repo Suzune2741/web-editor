@@ -1,11 +1,9 @@
 import { useCallback, useEffect, useRef, useState } from "react";
-import toast from "react-hot-toast";
 import { useSearchParams } from "react-router";
 import { EditorPane } from "~/components/EditorPane";
 import { WriteProgramModal } from "~/components/WriteProgramModal";
 import { useCompilerVersion } from "~/hooks/useCompilerVersion";
 import {
-  errorMessage,
   fetchProjectCode,
   recompileProject,
   uploadMainCode,

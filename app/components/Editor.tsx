@@ -1,6 +1,6 @@
 import React from "react";
 import { Editor } from "@monaco-editor/react";
-import type { code as CodeListType } from "~/main/main";
+import type { code as CodeListType } from "~/types/rwire";
 import { FaRegPlusSquare } from "react-icons/fa";
 import { IoClose } from "react-icons/io5";
 
