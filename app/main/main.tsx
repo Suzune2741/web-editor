@@ -1,221 +1,44 @@
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
+import toast from "react-hot-toast";
 import { useSearchParams } from "react-router";
-import { EditorComponent } from "~/components/Editor";
-
-export type code = {
-  id: string;
-  nodeType: string;
-  code: string;
-};
-
-const API_BASE = "https://ceres.epi.it.matsue-ct.ac.jp/rwire";
-const COMPILE_URL = "https://ceres.epi.it.matsue-ct.ac.jp/compile/code";
-
-const COMPILER_VERSIONS = ["3.4.0", "4.0.0"] as const;
-type CompilerVersion = (typeof COMPILER_VERSIONS)[number];
-const DEFAULT_VERSION: CompilerVersion = COMPILER_VERSIONS[0];
-const VERSION_STORAGE_KEY = "compilerVersion";
-
-type ProjectData = {
-  mainCode: string;
-  nodeCodes: code[];
-};
-
-type ProjectResponse = {
-  status: string;
-  data?: ProjectData;
-  error?: { message?: string; details?: string };
-};
-
-type Status = "idle" | "converting" | "recompiling";
-
+import { EditorPane } from "~/components/EditorPane";
+import { WriteProgramModal } from "~/components/WriteProgramModal";
+import { useCompilerVersion } from "~/hooks/useCompilerVersion";
+import {
+  errorMessage,
+  fetchProjectCode,
+  recompileProject,
+  uploadMainCode,
+} from "~/lib/rwireApi";
+import { COMPILER_VERSIONS, type Status, type code } from "~/types/rwire";
+import { notify, notifyError } from "~/lib/notify";
 const BUTTON_BASE =
   "flex items-center gap-1.5 px-3 py-1.5 text-sm font-medium rounded-md text-white disabled:opacity-40 disabled:cursor-not-allowed transition-colors";
 const BUTTON_GREEN = `${BUTTON_BASE} bg-emerald-600 hover:bg-emerald-700`;
 const BUTTON_BLUE = `${BUTTON_BASE} bg-blue-600 hover:bg-blue-700`;
 
+const makeUniqueId = (baseName: string, existing: code[]): string => {
+  const usedIds = new Set(existing.map((item) => item.id));
+  if (!usedIds.has(baseName)) return baseName;
 
-const encodeBase64 = (value: string): string => {
-  const bytes = new TextEncoder().encode(value);
-  let binary = "";
-  for (const byte of bytes) {
-    binary += String.fromCharCode(byte);
+  let counter = 2;
+  while (usedIds.has(`${baseName} (${counter})`)) {
+    counter += 1;
   }
-  return btoa(binary);
+  return `${baseName} (${counter})`;
 };
 
-const decodeBase64 = (value: string): string => {
-  const binary = atob(value);
-  const bytes = Uint8Array.from(binary, (char) => char.charCodeAt(0));
-  return new TextDecoder().decode(bytes);
+const buildDownloadFileName = (rawId: string): string => {
+  const cleaned = rawId.replace(/\s*\(\d+\)$/, "").trim() || "code";
+  return /\.[a-zA-Z0-9]+$/.test(cleaned) ? cleaned : `${cleaned}.rb`;
 };
-
-class ApiError extends Error {}
-
-const errorMessage = (e: unknown, fallback: string) =>
-  e instanceof ApiError ? e.message : fallback;
-
-const readJson = async <T,>(res: Response): Promise<T | null> => {
-  try {
-    return (await res.json()) as T;
-  } catch {
-    return null;
-  }
-};
-
-const postJson = (url: string, body: unknown, signal?: AbortSignal) =>
-  fetch(url, {
-    method: "POST",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify(body),
-    signal,
-  });
-
-const toCodeList = (projectId: string, data: ProjectData): code[] => [
-  {
-    id: projectId,
-    nodeType: "Main",
-    code: decodeBase64(data.mainCode),
-  },
-  ...data.nodeCodes.map((item) => ({
-    id: item.id,
-    nodeType: item.nodeType,
-    code: decodeBase64(item.code),
-  })),
-];
-
-/** プロジェクトを変換し、生成されたコード一覧を取得する */
-async function fetchProjectCode(
-  id: string,
-  version: string,
-  signal?: AbortSignal,
-): Promise<code[]> {
-  const convertRes = await postJson(
-    `${API_BASE}/project/${id}/convert`,
-    { version },
-    signal,
-  );
-  if (!convertRes.ok) throw new ApiError("コードの取得に失敗しました");
-
-  const res = await fetch(`${API_BASE}/project/${id}`, { signal });
-  if (!res.ok) throw new ApiError("コードの取得に失敗しました");
-
-  const json = await readJson<ProjectResponse>(res);
-  if (json?.status !== "ok" || !json.data) {
-    throw new ApiError("コードの取得に失敗しました");
-  }
-  return toCodeList(id, json.data);
-}
-
-/** 編集したノードのコードを送って再コンパイルする */
-async function recompileProject(
-  id: string,
-  version: string,
-  codeList: code[],
-): Promise<code[]> {
-  const nodeCodes = codeList
-    .filter((item) => item.nodeType !== "Main")
-    .map((item) => ({ id: item.id, code: encodeBase64(item.code) }));
-
-  const res = await postJson(`${API_BASE}/project/${id}/recompile`, {
-    version,
-    nodeCodes,
-  });
-  const json = await readJson<ProjectResponse>(res);
-
-  if (!res.ok || json?.status !== "ok" || !json.data) {
-    const message = [json?.error?.message, json?.error?.details]
-      .filter(Boolean)
-      .join("\n");
-    throw new ApiError(message || "再コンパイルに失敗しました");
-  }
-  return toCodeList(id, json.data);
-}
-
-/** Mainコードを書き込みサーバーに送り、書き込み用のIDを返す */
-async function uploadMainCode(mainCode: string): Promise<string> {
-  const res = await postJson(COMPILE_URL, { code: encodeBase64(mainCode) });
-  const json = await readJson<{ id?: string }>(res);
-  if (!res.ok || !json?.id) throw new ApiError("アップロードに失敗しました");
-  return json.id;
-}
-
-
-const isCompilerVersion = (
-  v: string | null | undefined,
-): v is CompilerVersion =>
-  !!v && (COMPILER_VERSIONS as readonly string[]).includes(v);
-
-const readSavedVersion = (): string | null => {
-  try {
-    return localStorage.getItem(VERSION_STORAGE_KEY);
-  } catch {
-    return null; 
-  }
-};
-
-const saveVersion = (v: CompilerVersion) => {
-  try {
-    localStorage.setItem(VERSION_STORAGE_KEY, v);
-  } catch {
-  }
-};
-
-function useCompilerVersion(urlVersion: string | null) {
-  const [version, setVersionState] = useState<CompilerVersion>(DEFAULT_VERSION);
-  const [ready, setReady] = useState(false);
-
-  useEffect(() => {
-    setVersionState(
-      [urlVersion, readSavedVersion()].find(isCompilerVersion) ??
-        DEFAULT_VERSION,
-    );
-    setReady(true);
-  }, [urlVersion]);
-
-  // ユーザーが選んだときだけ保存する
-  const setVersion = useCallback((v: string) => {
-    if (!isCompilerVersion(v)) return;
-    setVersionState(v);
-    saveVersion(v);
-  }, []);
-
-  return { version, setVersion, ready };
-}
-
-
-
-type EditorPaneProps = {
-  codeList: code[];
-  setCodeList: React.Dispatch<React.SetStateAction<code[]>>;
-  index: number;
-  setIndex: React.Dispatch<React.SetStateAction<number>>;
-  onChange: (index: number, value: string | undefined) => void;
-};
-
-function EditorPane({
-  codeList,
-  setCodeList,
-  index,
-  setIndex,
-  onChange,
-}: EditorPaneProps) {
-  return (
-    <EditorComponent
-      code={codeList[index]?.code ?? ""}
-      handleEditorChange={(value) => onChange(index, value)}
-      codeList={codeList}
-      setCodeList={setCodeList}
-      open={index}
-      setOpen={setIndex}
-    />
-  );
-}
 
 export function Main() {
   const [searchParams] = useSearchParams();
-  const mainId = searchParams.get("id") ?? undefined;
-
+  const mainId = searchParams.get("id") ?? "";
+  const [writeProgramId, setWriteProgramId] = useState<string | undefined>(
+    undefined,
+  );
   const {
     version: compilerVersion,
     setVersion: setCompilerVersion,
@@ -227,6 +50,8 @@ export function Main() {
   const [rightIndex, setRightIndex] = useState(0);
   const [isMultiEditor, setIsMultiEditor] = useState(false);
   const [status, setStatus] = useState<Status>("idle");
+  const [selectFileFlag, setSelectFileFlag] = useState(false);
+  const fileInputRef = useRef<HTMLInputElement>(null);
   const busy = status !== "idle";
 
   // プロジェクトID・バージョンが決まったら変換してコードを取得する
@@ -247,10 +72,11 @@ export function Main() {
         setCodeList(items);
         setLeftIndex(0);
         setRightIndex(0);
+        setWriteProgramId(undefined);
       } catch (e) {
         if (controller.signal.aborted) return;
         console.error(e);
-        alert(errorMessage(e, "サーバーとの通信に失敗しました"));
+        notifyError(e, "サーバーとの通信に失敗しました");
       } finally {
         if (!controller.signal.aborted) setStatus("idle");
       }
@@ -270,9 +96,55 @@ export function Main() {
     );
   }, []);
 
+  const handleClickLoadFile = () => {
+    if (busy) return;
+    fileInputRef.current?.click();
+  };
+
+  const handleFileChange = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    e.target.value = "";
+    if (!file) return;
+
+    try {
+      const content = await file.text();
+      setCodeList((prev) => {
+        const nextItem: code = {
+          id: makeUniqueId(file.name, prev),
+          nodeType: file.name,
+          code: content,
+        };
+        setLeftIndex(prev.length);
+        return [...prev, nextItem];
+      });
+    } catch (err) {
+      console.error(err);
+      notifyError(e, "ファイルの読み込みに失敗しました");
+    }
+  };
+
+  const handleSaveFile = () => {
+    if (busy) return;
+    const target = codeList[leftIndex];
+    if (!target) {
+      notify("warning", "保存できるコードがありません");
+      return;
+    }
+
+    const blob = new Blob([target.code], { type: "text/plain;charset=utf-8" });
+    const url = URL.createObjectURL(blob);
+    const anchor = document.createElement("a");
+    anchor.href = url;
+    anchor.download = buildDownloadFileName(target.id);
+    document.body.appendChild(anchor);
+    anchor.click();
+    document.body.removeChild(anchor);
+    URL.revokeObjectURL(url);
+  };
+
   const handleRecompile = async () => {
     if (!mainId) {
-      alert("プロジェクトIDが取得できません");
+      notify("warning", "プロジェクトIDが取得できません");
       return;
     }
     if (busy) return;
@@ -280,40 +152,77 @@ export function Main() {
     setStatus("recompiling");
     try {
       setCodeList(await recompileProject(mainId, compilerVersion, codeList));
-      alert("再コンパイルに成功しました");
+      notify("success", "再コンパイルに成功しました");
     } catch (e) {
       console.error(e);
-      alert(errorMessage(e, "再コンパイル中にエラーが発生しました"));
+      notifyError(e, "再コンパイル中にエラーが発生しました");
     } finally {
       setStatus("idle");
     }
   };
 
-  const handleWriteToMcu = async () => {
-    const mainCode = codeList.find((item) => item.id === mainId)?.code;
-    if (mainCode === undefined) {
-      alert("Mainコードが見つかりません");
-      return;
-    }
+  const writeTargetCode = async (target: code) => {
+    if (busy) return;
 
+    setStatus("uploading");
     try {
-      const writeId = await uploadMainCode(mainCode);
+      const writeId = await uploadMainCode(target.code);
       const url = new URL("https://kaniwriter.poporon.org/");
       url.searchParams.set("id", writeId);
       window.open(url.toString(), "_blank");
     } catch (e) {
       console.error(e);
-      alert(errorMessage(e, "マイコン書き込みサーバーとの通信に失敗しました"));
+      notifyError(e, "マイコン書き込みサーバーとの通信に失敗しました");
+    } finally {
+      setStatus("idle");
     }
   };
 
+  const handleOpenWriteModal = () => {
+    if (busy) return;
+    if (codeList.length === 0) {
+      notify("warning", "書き込めるコードがありません");
+      return;
+    }
+    setSelectFileFlag(true);
+  };
+
+  const initialModalTarget =
+    codeList.find((item) => item.id === writeProgramId) ?? codeList[0] ?? null;
+
   return (
     <div>
-      <h1 className="flex text-3xl font-bold m-2 text-gray-800">
+      <h1 className="m-2 flex text-3xl font-bold text-gray-800">
         mruby/c Editor
       </h1>
 
-      <div className="flex flex-row items-end justify-end m-2 gap-3">
+      <input
+        ref={fileInputRef}
+        type="file"
+        accept=".rb,.txt,text/*"
+        onChange={(e) => void handleFileChange(e)}
+        className="hidden"
+      />
+
+      <div className="m-2 flex flex-row items-end justify-end gap-3">
+        <button
+          type="button"
+          disabled={busy}
+          className={BUTTON_BLUE}
+          onClick={handleClickLoadFile}
+        >
+          読み込み
+        </button>
+
+        <button
+          type="button"
+          disabled={busy || !codeList[leftIndex]}
+          className={BUTTON_BLUE}
+          onClick={handleSaveFile}
+        >
+          保存
+        </button>
+
         <button
           type="button"
           className={BUTTON_GREEN}
@@ -324,10 +233,11 @@ export function Main() {
 
         <button
           type="button"
+          disabled={busy}
           className={BUTTON_GREEN}
-          onClick={handleWriteToMcu}
+          onClick={handleOpenWriteModal}
         >
-          マイコンへ書き込む
+          {status === "uploading" ? "書き込み準備中..." : "マイコンへ書き込む"}
         </button>
 
         <button
@@ -361,6 +271,20 @@ export function Main() {
           </select>
         </div>
       </div>
+
+      <WriteProgramModal
+        key={selectFileFlag ? (initialModalTarget?.id ?? "open") : "closed"}
+        isOpen={selectFileFlag}
+        busy={busy}
+        codeList={codeList}
+        initialTarget={initialModalTarget}
+        onClose={() => setSelectFileFlag(false)}
+        onConfirmWrite={(target) => {
+          setWriteProgramId(target.id);
+          setSelectFileFlag(false);
+          void writeTargetCode(target);
+        }}
+      />
 
       <div className="mx-2 border-3 dark:border-zinc-400">
         <div className="flex bg-gray-800">
