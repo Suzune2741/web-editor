@@ -10,10 +10,13 @@ import {
 } from "~/lib/rwireApi";
 import { COMPILER_VERSIONS, type Status, type code } from "~/types/rwire";
 import { notify, notifyError } from "~/lib/notify";
-const BUTTON_BASE =
-  "flex items-center gap-1.5 px-3 py-1.5 text-sm font-medium rounded-md text-white disabled:opacity-40 disabled:cursor-not-allowed transition-colors";
-const BUTTON_GREEN = `${BUTTON_BASE} bg-emerald-600 hover:bg-emerald-700`;
-const BUTTON_BLUE = `${BUTTON_BASE} bg-blue-600 hover:bg-blue-700`;
+import { IoFolderOpenOutline, IoSaveOutline } from "react-icons/io5";
+const BASE =
+  "inline-flex items-center gap-1.5 px-3 py-1.5 text-sm font-medium rounded-md transition-colors disabled:opacity-40 disabled:cursor-not-allowed";
+const BTN_PRIMARY = `${BASE} bg-emerald-600 text-white hover:bg-emerald-700`;
+const BTN_SECONDARY = `${BASE} border border-gray-300 bg-blue-600 text-white hover:bg-blue-800`;
+const SELECT =
+  "rounded-md border border-gray-300 bg-white px-2 py-1.5 text-sm text-gray-800 disabled:opacity-40";
 
 const makeUniqueId = (baseName: string, existing: code[]): string => {
   const usedIds = new Set(existing.map((item) => item.id));
@@ -202,72 +205,69 @@ export function Main() {
         className="hidden"
       />
 
-      <div className="m-2 flex flex-row items-end justify-end gap-3">
+      <div className="m-2 flex flex-wrap items-center justify-end gap-2">
         <button
           type="button"
           disabled={busy}
-          className={BUTTON_BLUE}
+          className={BTN_SECONDARY}
           onClick={handleClickLoadFile}
         >
-          読み込み
+          <IoFolderOpenOutline /> 読み込み
         </button>
-
         <button
           type="button"
           disabled={busy || !codeList[leftIndex]}
-          className={BUTTON_BLUE}
+          className={BTN_SECONDARY}
           onClick={handleSaveFile}
         >
-          保存
+          <IoSaveOutline /> 保存
         </button>
 
         <button
           type="button"
-          className={BUTTON_GREEN}
-          onClick={() => setIsMultiEditor((prev) => !prev)}
+          className={BTN_SECONDARY}
+          onClick={() => setIsMultiEditor((p) => !p)}
         >
           {isMultiEditor ? "タブを1つにする" : "タブを2つにする"}
         </button>
 
-        <button
-          type="button"
-          disabled={busy}
-          className={BUTTON_GREEN}
-          onClick={handleOpenWriteModal}
-        >
-          {status === "uploading" ? "書き込み準備中..." : "マイコンへ書き込む"}
-        </button>
-
-        <button
-          type="button"
-          disabled={busy || !mainId}
-          className={BUTTON_BLUE}
-          onClick={handleRecompile}
-        >
-          {status === "recompiling" ? "再コンパイル中..." : "再コンパイル"}
-        </button>
-
-        <div className="flex flex-col gap-1">
+        <div className="flex items-center gap-1.5">
           <label
             htmlFor="compilerVersion"
-            className="text-sm font-medium text-gray-700"
+            className="text-sm text-gray-600 dark:text-black"
           >
-            コンパイラバージョン
+            コンパイラ
           </label>
           <select
             id="compilerVersion"
             value={compilerVersion}
             disabled={busy}
             onChange={(e) => setCompilerVersion(e.target.value)}
-            className={BUTTON_GREEN}
+            className={SELECT}
           >
-            {COMPILER_VERSIONS.map((version) => (
-              <option key={version} value={version}>
-                {version}
+            {COMPILER_VERSIONS.map((v) => (
+              <option key={v} value={v}>
+                {v}
               </option>
             ))}
           </select>
         </div>
+        <button
+          type="button"
+          disabled={busy || !mainId}
+          className={BTN_PRIMARY}
+          onClick={handleRecompile}
+        >
+          {status === "recompiling" ? "再コンパイル中..." : "再コンパイル"}
+        </button>
+        <button
+          type="button"
+          disabled={busy}
+          className={BTN_PRIMARY}
+          onClick={handleOpenWriteModal}
+        >
+          {status === "uploading" ? "書き込み準備中..." : "マイコンへ書き込む"}
+        </button>
       </div>
 
       <WriteProgramModal
